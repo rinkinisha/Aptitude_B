@@ -20,7 +20,8 @@ const allowedOrigins = [
   "https://rinki9999.github.io",
   "https://rinki9999.github.io/resumeQuiz-F",
   "https://resume-quiz-b.vercel.app",
-  "https://resume-quiz-f.vercel.app"
+  "https://resume-quiz-f.vercel.app",
+  "https://resume-quiz-r3s11ebeo-rinkis-projects-cd8c33c6.vercel.app"
 ];
 
 app.use(
