@@ -19,7 +19,8 @@ const allowedOrigins = [
   "http://localhost:5173",
   "https://rinki9999.github.io",
   "https://rinki9999.github.io/resumeQuiz-F",
-  "https://resume-quiz-b.vercel.app"
+  "https://resume-quiz-b.vercel.app",
+  "https://resume-quiz-f.vercel.app"
 ];
 
 app.use(
