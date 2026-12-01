@@ -5,7 +5,8 @@ const cors = require("cors");
 const Streak = require("./models/Streak");
 const authenticate = require("./middleware/authenticate");
 const { connectToDatabase } = require("./config/database");
-const { parseQuizResponse } = require("./utils/quiz-response");
+const { generateQuestionsByTopic } = require("./utils/generate-questions");
+const { getCurrentStreak, getDayDifference } = require("./utils/streak");
 
 const app = express();
 
@@ -62,7 +63,12 @@ app.use("/api/quiz-attempts", quizAttemptsRoute);
 const Groq = require("groq-sdk");
 let groq;
 
-function getGroqClient() {
+function getGroqClient(apiKey) {
+  const requestApiKey = typeof apiKey === "string" ? apiKey.trim() : "";
+  if (requestApiKey) {
+    return new Groq({ apiKey: requestApiKey });
+  }
+
   if (!process.env.GROQ_API_KEY) {
     throw new Error("GROQ_API_KEY is not configured");
   }
@@ -102,7 +108,6 @@ app.post("/api/update-streak", authenticate, async (req, res) => {
     const userId = req.auth.userId;
 
     const today = new Date();
-    const todayStr = today.toDateString();
 
     let user = await Streak.findOne({ userId });
 
@@ -110,26 +115,19 @@ app.post("/api/update-streak", authenticate, async (req, res) => {
       user = new Streak({
         userId,
         currentStreak: 1,
-        bestStreak: 1,
         lastQuizDate: today,
       });
     } else {
-      const last = user.lastQuizDate
-        ? user.lastQuizDate.toDateString()
+      const dayDifference = user.lastQuizDate
+        ? getDayDifference(today, user.lastQuizDate)
         : null;
 
-      const yesterdayStr = new Date(Date.now() - 86400000).toDateString();
-
-      if (last === todayStr) {
-        // already counted
-      } else if (last === yesterdayStr) {
+      if (dayDifference === 0) {
+        // Already counted today.
+      } else if (dayDifference === 1) {
         user.currentStreak += 1;
       } else {
         user.currentStreak = 1;
-      }
-
-      if (user.currentStreak > user.bestStreak) {
-        user.bestStreak = user.currentStreak;
       }
 
       user.lastQuizDate = today;
@@ -140,7 +138,6 @@ app.post("/api/update-streak", authenticate, async (req, res) => {
     res.json({
       ok: true,
       currentStreak: user.currentStreak,
-      bestStreak: user.bestStreak,
     });
   } catch (err) {
     console.error("Streak update failed:", err);
@@ -158,48 +155,69 @@ app.post("/api/generate", async (req, res) => {
     const { topics = [], difficulty = "basic", perTopic = 3 } = req.body || {};
     const questionCount = Number(perTopic);
     const validDifficulties = ["basic", "medium", "advanced"];
+    const apiKey = req.get("x-groq-api-key");
 
     if (
       !Array.isArray(topics) ||
-      topics.some((topic) => typeof topic !== "string" || topic.length > 100) ||
+      topics.length < 1 ||
+      topics.length > 12 ||
+      topics.some(
+        (topic) =>
+          typeof topic !== "string" ||
+          !topic.trim() ||
+          topic.length > 100
+      ) ||
       !Number.isInteger(questionCount) ||
       questionCount < 1 ||
       questionCount > 10 ||
+      (apiKey !== undefined && (apiKey.length > 500 || !apiKey.trim())) ||
       !validDifficulties.includes(difficulty)
     ) {
       return res.status(400).json({ error: "Invalid quiz settings" });
     }
 
-    const prompt = buildPrompt(topics, difficulty, questionCount);
-
-    const response = await getGroqClient().chat.completions.create({
-      model: "openai/gpt-oss-20b",
-      messages: [
-        { role: "system", content: "Return a quiz as a JSON object with the requested questions." },
-        { role: "user", content: prompt },
-      ],
-      response_format: { type: "json_object" },
-      reasoning_effort: "low",
-      max_completion_tokens: 6000,
-      temperature: 0.6,
+    const groq = getGroqClient(apiKey);
+    const questions = await generateQuestionsByTopic({
+      topics,
+      difficulty,
+      perTopic: questionCount,
+      generate: async (topic, _difficulty, count, previousQuestions) => {
+        const response = await groq.chat.completions.create({
+          model: "openai/gpt-oss-20b",
+          messages: [
+            { role: "system", content: "Return a quiz as a JSON object with the requested questions." },
+            { role: "user", content: buildPrompt([topic], difficulty, count, previousQuestions) },
+          ],
+          response_format: { type: "json_object" },
+          reasoning_effort: "low",
+          max_completion_tokens: 6000,
+          temperature: 0.6,
+        });
+        return response.choices[0].message.content;
+      },
     });
-
-    const textOutput = response.choices[0].message.content;
-    res.json({ ok: true, questions: parseQuizResponse(textOutput) });
+    res.json({ ok: true, questions });
   } catch (err) {
     console.error("Question generation failed:", {
       status: err.status,
       code: err.error?.error?.code,
       message: err.error?.error?.message || err.message,
     });
-    res.status(500).json({ error: "Failed to generate questions" });
+    const missingServerKey = err.message === "GROQ_API_KEY is not configured";
+    res
+      .status(missingServerKey ? 503 : 502)
+      .json({
+        error: missingServerKey
+          ? "Add your Groq API key to generate questions."
+          : "Question generation failed. Check your Groq API key and try again.",
+      });
   }
 });
 
 // ----------------------
 // PROMPT BUILDER
 // ----------------------
-function buildPrompt(topics, difficulty, perTopic) {
+function buildPrompt(topics, difficulty, perTopic, previousQuestions = []) {
   const topicsList =
     topics.length > 0
       ? topics.join(", ")
@@ -208,6 +226,11 @@ function buildPrompt(topics, difficulty, perTopic) {
   return `
 Generate ${perTopic} multiple-choice questions PER TOPIC for: ${topicsList}.
 Difficulty: ${difficulty}
+${previousQuestions.length
+    ? `Do not repeat or rephrase these already generated questions: ${previousQuestions
+        .map((question) => JSON.stringify(question.question))
+        .join(", ")}`
+    : ""}
 
 IMPORTANT:
 - Use ONLY Indian currency (₹ / INR), NOT dollars ($)
@@ -254,12 +277,11 @@ app.get("/api/get-streak", authenticate, async (req, res) => {
     const user = await Streak.findOne({ userId });
 
     if (!user)
-      return res.json({ ok: true, currentStreak: 0, bestStreak: 0 });
+      return res.json({ ok: true, currentStreak: 0 });
 
     res.json({
       ok: true,
-      currentStreak: user.currentStreak,
-      bestStreak: user.bestStreak,
+      currentStreak: getCurrentStreak(user, new Date()),
     });
   } catch (err) {
     console.error("Streak lookup failed:", err);

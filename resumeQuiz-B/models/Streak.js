@@ -10,10 +10,6 @@ const streakSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
-  bestStreak: {
-    type: Number,
-    default: 0
-  },
   lastQuizDate: {
     type: Date,
     default: null

@@ -119,7 +119,7 @@ test('auth and streak routes preserve their response flow and authorize user dat
   const streakPath = `/api/get-streak?userId=${encodeURIComponent(signup.data.userId)}`
   assert.equal((await request(streakPath)).status, 401)
   const emptyStreak = await request(streakPath, { token: login.data.token })
-  assert.deepEqual(emptyStreak.data, { ok: true, currentStreak: 0, bestStreak: 0 })
+  assert.deepEqual(emptyStreak.data, { ok: true, currentStreak: 0 })
 
   const update = await request('/api/update-streak', {
     method: 'POST',
@@ -136,6 +136,19 @@ test('auth and streak routes preserve their response flow and authorize user dat
   })
   assert.equal(repeat.data.currentStreak, 1)
 
+  const savedStreak = streaks.get(signup.data.userId)
+  savedStreak.currentStreak = 4
+  savedStreak.lastQuizDate = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000)
+  const expiredStreak = await request(streakPath, { token: login.data.token })
+  assert.equal(expiredStreak.data.currentStreak, 0)
+
+  const restartedStreak = await request('/api/update-streak', {
+    method: 'POST',
+    body: { userId: signup.data.userId },
+    token: login.data.token,
+  })
+  assert.equal(restartedStreak.data.currentStreak, 1)
+
   const forbidden = await request('/api/update-streak', {
     method: 'POST',
     body: { userId: 'another-user' },
@@ -148,6 +161,11 @@ test('auth and streak routes preserve their response flow and authorize user dat
     body: { topics: 'not-an-array' },
   })
   assert.equal(publicQuizValidation.status, 400)
+  const emptyTopicQuiz = await request('/api/generate', {
+    method: 'POST',
+    body: { topics: [] },
+  })
+  assert.equal(emptyTopicQuiz.status, 400)
 
   const attemptBody = {
     topics: ['Percentages'],

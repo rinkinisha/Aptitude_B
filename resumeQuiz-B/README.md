@@ -32,3 +32,10 @@ the signed-in user's token and reject requests for another user's ID.
 Submitted attempts are stored with their question snapshots, selected answers,
 score, topic settings, and creation time. The score is calculated by the backend;
 guest attempts are not stored.
+
+Question generation accepts an optional `X-Groq-API-Key` header. When supplied,
+the key is used only for that generation request and is not stored by the backend;
+otherwise the backend's `GROQ_API_KEY` is used. The quiz UI can save a student's
+key in that browser's local storage and sends it with each generation request.
+Questions and explanations are generated together in the same request, separately
+for every selected topic.
