@@ -7,6 +7,7 @@ const QuizAttempt = require('../models/QuizAttempt')
 const database = require('../config/database')
 
 process.env.JWT_SECRET = 'api-test-secret-with-at-least-thirty-two-bytes'
+process.env.ADMIN_EMAILS = 'admin@example.test'
 database.connectToDatabase = async () => {}
 
 const users = new Map()
@@ -15,6 +16,11 @@ const quizAttempts = []
 
 User.findOne = async ({ email }) =>
   [...users.values()].find((user) => user.email === email) || null
+User.findById = async (userId) => users.get(String(userId)) || null
+User.find = () => ({
+  lean: async () =>
+    [...users.values()].map(({ _id, name, email }) => ({ _id, name, email })),
+})
 User.prototype.save = async function saveUser() {
   if ([...users.values()].some((user) => user.email === this.email)) {
     const error = new Error('Duplicate email')
@@ -37,6 +43,23 @@ QuizAttempt.create = async (attempt) => {
   }
   quizAttempts.push(savedAttempt)
   return savedAttempt
+}
+QuizAttempt.aggregate = async () => {
+  const summaries = new Map()
+  for (const attempt of quizAttempts) {
+    const userId = String(attempt.userId)
+    const summary = summaries.get(userId) || {
+      _id: attempt.userId,
+      quizAttempts: 0,
+      totalQuestions: 0,
+      totalCorrect: 0,
+    }
+    summary.quizAttempts += 1
+    summary.totalQuestions += attempt.totalQuestions
+    summary.totalCorrect += attempt.score
+    summaries.set(userId, summary)
+  }
+  return [...summaries.values()]
 }
 
 const app = require('../server')
@@ -82,6 +105,7 @@ test('auth and streak routes preserve their response flow and authorize user dat
   assert.equal(signup.status, 200)
   assert.equal(signup.data.ok, true)
   assert.ok(signup.data.token)
+  assert.equal(signup.data.isAdmin, false)
   const savedUser = users.get(signup.data.userId)
   assert.match(savedUser.password, /^\$2[aby]\$12\$/)
   assert.equal(await bcrypt.compare(signupInput.password, savedUser.password), true)
@@ -89,6 +113,17 @@ test('auth and streak routes preserve their response flow and authorize user dat
   const duplicate = await request('/api/signup', { method: 'POST', body: signupInput })
   assert.equal(duplicate.status, 400)
   assert.equal(duplicate.data.error, 'Email already registered')
+
+  const adminSignup = await request('/api/signup', {
+    method: 'POST',
+    body: {
+      name: 'Admin User',
+      email: 'admin@example.test',
+      password: 'secure-admin-password',
+    },
+  })
+  assert.equal(adminSignup.status, 200)
+  assert.equal(adminSignup.data.isAdmin, true)
 
   const failedLogin = await request('/api/login', {
     method: 'POST',
@@ -103,6 +138,17 @@ test('auth and streak routes preserve their response flow and authorize user dat
   assert.equal(login.status, 200)
   assert.equal(login.data.userId, signup.data.userId)
   assert.ok(login.data.token)
+  const currentSession = await request('/api/session', { token: login.data.token })
+  assert.equal(currentSession.data.isAdmin, false)
+
+  const adminLogin = await request('/api/login', {
+    method: 'POST',
+    body: { email: 'admin@example.test', password: 'secure-admin-password' },
+  })
+  assert.equal(adminLogin.status, 200)
+  assert.equal(adminLogin.data.isAdmin, true)
+  const adminSession = await request('/api/session', { token: adminLogin.data.token })
+  assert.equal(adminSession.data.isAdmin, true)
 
   const legacyUser = new User({
     name: 'Legacy User',
@@ -238,4 +284,20 @@ test('auth and streak routes preserve their response flow and authorize user dat
   })
   assert.equal(savedLargeAttempt.status, 201)
   assert.equal(savedLargeAttempt.data.totalQuestions, 10)
+
+  assert.equal((await request('/api/admin/users')).status, 401)
+  assert.equal((await request('/api/admin/users', { token: login.data.token })).status, 403)
+  const adminStats = await request('/api/admin/users', { token: adminLogin.data.token })
+  assert.equal(adminStats.status, 200)
+  const testUserStats = adminStats.data.users.find(
+    (user) => user.userId === signup.data.userId,
+  )
+  assert.equal(testUserStats.totalCorrect, 11)
+  assert.equal(testUserStats.totalWrong, 1)
+
+  const leaderboard = await request('/api/leaderboard', { token: login.data.token })
+  assert.equal(leaderboard.status, 200)
+  assert.equal(leaderboard.data.leaderboard[0].name, 'Test User')
+  assert.equal(leaderboard.data.leaderboard[0].totalCorrect, 11)
+  assert.equal('email' in leaderboard.data.leaderboard[0], false)
 })

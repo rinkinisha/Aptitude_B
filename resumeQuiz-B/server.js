@@ -7,6 +7,7 @@ const authenticate = require("./middleware/authenticate");
 const { connectToDatabase } = require("./config/database");
 const { generateQuestionsByTopic } = require("./utils/generate-questions");
 const { getCurrentStreak, getDayDifference } = require("./utils/streak");
+const { buildPrompt } = require("./utils/quiz-prompt");
 
 const app = express();
 
@@ -51,11 +52,17 @@ const PORT = process.env.PORT || 4000;
 const signupRoute = require("./routes/signup");
 const loginRoute = require("./routes/login");
 const quizAttemptsRoute = require("./routes/quizAttempts");
+const sessionRoute = require("./routes/session");
+const leaderboardRoute = require("./routes/leaderboard");
+const adminRoute = require("./routes/admin");
 
 // Correct API route prefixes
 app.use("/api/signup", signupRoute);
 app.use("/api/login", loginRoute);
 app.use("/api/quiz-attempts", quizAttemptsRoute);
+app.use("/api/session", sessionRoute);
+app.use("/api/leaderboard", leaderboardRoute);
+app.use("/api/admin", adminRoute);
 
 // ----------------------
 // GROQ AI
@@ -213,51 +220,6 @@ app.post("/api/generate", async (req, res) => {
       });
   }
 });
-
-// ----------------------
-// PROMPT BUILDER
-// ----------------------
-function buildPrompt(topics, difficulty, perTopic, previousQuestions = []) {
-  const topicsList =
-    topics.length > 0
-      ? topics.join(", ")
-      : "Percentages, Ratio & Proportion, Time & Work, Profit & Loss, Probability";
-
-  return `
-Generate ${perTopic} multiple-choice questions PER TOPIC for: ${topicsList}.
-Difficulty: ${difficulty}
-${previousQuestions.length
-    ? `Do not repeat or rephrase these already generated questions: ${previousQuestions
-        .map((question) => JSON.stringify(question.question))
-        .join(", ")}`
-    : ""}
-
-IMPORTANT:
-- Use ONLY Indian currency (₹ / INR), NOT dollars ($)
-- Use Indian number format (₹1,000, ₹10,000, ₹1,00,000)
-- Questions must be suitable for Indian students
-
-Return a JSON object with a "questions" array:
-{
-  "questions": [
-    {
-      "topic": "Percentages",
-      "question": "Example question?",
-      "options": ["A", "B", "C", "D"],
-      "answer": "A",
-      "explain": "Short explanation"
-    }
-  ]
-}
-
-Rules:
-- No extra text
-- No commentary
-- Each question must have exactly four unique options
-- Answer must match one option
-`;
-}
-
 
 // ----------------------
 // GET STREAK (fixed)

@@ -5,6 +5,7 @@ const User = require("../models/User");
 const { connectToDatabase } = require("../config/database");
 const { createAuthToken } = require("../utils/auth-token");
 const { validateSignupInput } = require("../utils/validation");
+const { isAdminEmail } = require("../utils/admin-access");
 
 router.post("/", async (req, res) => {
   const validation = validateSignupInput(req.body);
@@ -35,6 +36,7 @@ router.post("/", async (req, res) => {
       name: newUser.name,
       email: newUser.email,
       token,
+      isAdmin: isAdminEmail(newUser.email),
     });
   } catch (err) {
     if (err.code === 11000) {
