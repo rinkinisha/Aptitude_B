@@ -77,6 +77,80 @@ test("retries a short response to fill missing unique questions", async () => {
   ]);
 });
 
+test("keeps audited answers and retries questions rejected by validation", async () => {
+  const requestedCounts = [];
+  const validationResults = [];
+  const questions = await generateQuestionsByTopic({
+    topics: ["Algebra"],
+    difficulty: "medium",
+    perTopic: 2,
+    generate: async (topic, difficulty, count) => {
+      requestedCounts.push(count);
+      const start = requestedCounts.length === 1 ? 1 : 3;
+      return JSON.stringify({
+        questions: Array.from({ length: count }, (_, index) =>
+          question(topic, start + index),
+        ),
+      });
+    },
+    validate: async (candidates) =>
+      candidates
+        .filter(({ question: text }) => text !== "Question 2 for Algebra?")
+        .map((candidate) => ({
+          ...candidate,
+          answer: "B",
+          explain: "Verified explanation.",
+        })),
+    onValidation: (result) => validationResults.push(result),
+  });
+
+  assert.deepEqual(requestedCounts, [2, 1]);
+  assert.deepEqual(
+    questions.map(({ question: text }) => text),
+    ["Question 1 for Algebra?", "Question 3 for Algebra?"],
+  );
+  assert.ok(questions.every(({ answer, explain }) =>
+    answer === "B" && explain === "Verified explanation.",
+  ));
+  assert.deepEqual(
+    validationResults.map(({ candidateCount, acceptedCount, rejectedCount }) => ({
+      candidateCount,
+      acceptedCount,
+      rejectedCount,
+    })),
+    [
+      { candidateCount: 2, acceptedCount: 1, rejectedCount: 1 },
+      { candidateCount: 1, acceptedCount: 1, rejectedCount: 0 },
+    ],
+  );
+});
+
+test("excludes audit-rejected questions from the next generation attempt", async () => {
+  const exclusionsByAttempt = [];
+  const questions = await generateQuestionsByTopic({
+    topics: ["Time & Work"],
+    difficulty: "medium",
+    perTopic: 2,
+    generate: async (topic, difficulty, count, previousQuestions) => {
+      exclusionsByAttempt.push(previousQuestions.map(({ question: text }) => text));
+      const start = exclusionsByAttempt.length === 1 ? 1 : 3;
+      return JSON.stringify({
+        questions: Array.from({ length: count }, (_, index) =>
+          question(topic, start + index),
+        ),
+      });
+    },
+    validate: async (candidates) =>
+      exclusionsByAttempt.length === 1 ? [] : candidates,
+  });
+
+  assert.equal(questions.length, 2);
+  assert.deepEqual(exclusionsByAttempt, [
+    [],
+    ["Question 1 for Time & Work?", "Question 2 for Time & Work?"],
+  ]);
+});
+
 test("fails clearly when retries cannot produce enough unique questions", async () => {
   await assert.rejects(
     generateQuestionsByTopic({

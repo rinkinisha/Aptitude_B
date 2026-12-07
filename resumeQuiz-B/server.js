@@ -8,6 +8,7 @@ const { connectToDatabase } = require("./config/database");
 const { generateQuestionsByTopic } = require("./utils/generate-questions");
 const { getCurrentStreak, getDayDifference } = require("./utils/streak");
 const { buildPrompt } = require("./utils/quiz-prompt");
+const { buildAuditPrompt, parseQuizAuditResponse } = require("./utils/quiz-audit");
 
 const app = express();
 
@@ -85,6 +86,25 @@ function getGroqClient(apiKey) {
   }
 
   return groq;
+}
+
+async function createJsonCompletion(groq, request, retryMaxCompletionTokens) {
+  try {
+    return await groq.chat.completions.create(request);
+  } catch (error) {
+    const errorCode = error.error?.error?.code || error.code;
+    if (
+      errorCode !== "json_validate_failed" ||
+      retryMaxCompletionTokens <= request.max_completion_tokens
+    ) {
+      throw error;
+    }
+
+    return groq.chat.completions.create({
+      ...request,
+      max_completion_tokens: retryMaxCompletionTokens,
+    });
+  }
 }
 
 // ----------------------
@@ -189,18 +209,55 @@ app.post("/api/generate", async (req, res) => {
       difficulty,
       perTopic: questionCount,
       generate: async (topic, _difficulty, count, previousQuestions) => {
-        const response = await groq.chat.completions.create({
-          model: "openai/gpt-oss-20b",
-          messages: [
-            { role: "system", content: "Return a quiz as a JSON object with the requested questions." },
-            { role: "user", content: buildPrompt([topic], difficulty, count, previousQuestions) },
-          ],
-          response_format: { type: "json_object" },
-          reasoning_effort: "low",
-          max_completion_tokens: 6000,
-          temperature: 0.6,
-        });
+        const candidateCount = count + Math.min(count, 2);
+        const maxCompletionTokens = Math.min(5000, candidateCount * 500);
+        const response = await createJsonCompletion(
+          groq,
+          {
+            model: "openai/gpt-oss-20b",
+            messages: [
+              { role: "system", content: "Return a quiz as a JSON object with the requested questions." },
+              { role: "user", content: buildPrompt([topic], difficulty, candidateCount, previousQuestions) },
+            ],
+            response_format: { type: "json_object" },
+            reasoning_effort: "low",
+            max_completion_tokens: maxCompletionTokens,
+            temperature: 0.6,
+          },
+          Math.min(6000, candidateCount * 700),
+        );
         return response.choices[0].message.content;
+      },
+      validate: async (questions) => {
+        const maxCompletionTokens = Math.min(
+          2500,
+          Math.max(1500, questions.length * 220),
+        );
+        const response = await createJsonCompletion(
+          groq,
+          {
+            model: "openai/gpt-oss-20b",
+            messages: [
+              {
+                role: "system",
+                content: "Independently verify every quiz answer and explanation. Return only the requested JSON.",
+              },
+              { role: "user", content: buildAuditPrompt(questions) },
+            ],
+            response_format: { type: "json_object" },
+            reasoning_effort: "low",
+            max_completion_tokens: maxCompletionTokens,
+            temperature: 0,
+          },
+          Math.min(4000, Math.max(2400, questions.length * 320)),
+        );
+        return parseQuizAuditResponse(
+          response.choices[0].message.content,
+          questions,
+        );
+      },
+      onValidation: (result) => {
+        console.info("Question audit result:", result);
       },
     });
     res.json({ ok: true, questions });
@@ -211,12 +268,21 @@ app.post("/api/generate", async (req, res) => {
       message: err.error?.error?.message || err.message,
     });
     const missingServerKey = err.message === "GROQ_API_KEY is not configured";
+    const rateLimited =
+      err.status === 429 || err.error?.error?.code === "rate_limit_exceeded";
+    const insufficientVerifiedQuestions =
+      typeof err.message === "string" &&
+      err.message.startsWith("AI returned only ");
     res
-      .status(missingServerKey ? 503 : 502)
+      .status(rateLimited ? 429 : missingServerKey ? 503 : 502)
       .json({
-        error: missingServerKey
-          ? "Add your Groq API key to generate questions."
-          : "Question generation failed. Check your Groq API key and try again.",
+        error: rateLimited
+          ? "The AI service is rate limited. Wait a few seconds, then try again."
+          : missingServerKey
+            ? "Add your Groq API key to generate questions."
+            : insufficientVerifiedQuestions
+              ? "Could not verify enough accurate questions. Please try generating the quiz again."
+              : "Question generation failed. Check your Groq API key and try again.",
       });
   }
 });
